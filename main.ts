@@ -15,6 +15,10 @@
 //   2. It prints the line to stdout.
 //   3. It writes the exact same bytes to $MAKEFUN_OUTPUT_DIR/entry.txt and
 //      reads the file back to prove the round-trip is byte-identical.
+//   4. (Parent revision, run 23:51 WIB) verifyWrittenFile() re-gates the
+//      text read back from disk and asserts the file's byte length matches
+//      the entry's UTF-8 byte length, so a stray BOM, newline, or partial
+//      write is caught even if the in-memory round-trip looked fine.
 //
 // No dependencies. Plain JavaScript syntax inside main.ts on purpose, so it
 // runs under Node 22 type-stripping without a build step.
@@ -147,6 +151,31 @@ function verifyGate(line) {
 }
 
 // ---------------------------------------------------------------------------
+// verifyWrittenFile(path, expected) — parent revision: independently re-gate
+// the text actually on disk and assert its byte length equals the entry's
+// UTF-8 byte length. Catches a stray BOM, trailing newline, or partial write
+// that an in-memory comparison alone would miss.
+// ---------------------------------------------------------------------------
+function verifyWrittenFile(path, expected) {
+  const onDisk = readFileSync(path, "utf8");
+  const failures = verifyGate(onDisk);
+  if (onDisk !== expected) {
+    failures.push("file on disk differs from ENTRY");
+  }
+  if (onDisk.charCodeAt(0) === 0xfeff) {
+    failures.push("file on disk starts with a BOM");
+  }
+  const bytesOnDisk = Buffer.byteLength(onDisk, "utf8");
+  const bytesExpected = Buffer.byteLength(expected, "utf8");
+  if (bytesOnDisk !== bytesExpected) {
+    failures.push(
+      `file is ${bytesOnDisk} bytes on disk, expected ${bytesExpected}`,
+    );
+  }
+  return failures;
+}
+
+// ---------------------------------------------------------------------------
 // main: gate the line, print it, write it, prove the round-trip.
 // ---------------------------------------------------------------------------
 function main() {
@@ -170,6 +199,15 @@ function main() {
   const roundTrip = readFileSync(outPath, "utf8");
   if (roundTrip !== ENTRY) {
     console.error("round-trip failed: entry.txt differs from ENTRY");
+    process.exit(1);
+  }
+
+  // Parent revision: re-gate the file as it sits on disk.
+  const diskFailures = verifyWrittenFile(outPath, ENTRY);
+  if (diskFailures.length > 0) {
+    for (const f of diskFailures) {
+      console.error(`disk gate failed: ${f}`);
+    }
     process.exit(1);
   }
 
